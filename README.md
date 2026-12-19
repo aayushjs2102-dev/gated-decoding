@@ -40,7 +40,7 @@ pytest -q                                   # runs on CPU in a few seconds
 python scripts/run_pope.py --n 100 --category adversarial --out results/pope_adv_100
 ```
 
-On Kaggle, open `notebooks/kaggle_pope_llava.ipynb`, set the accelerator to **GPU T4 x2** and turn **Internet on**, then set `REPO_URL` in the first code cell.
+On Kaggle, open `notebooks/kaggle_pope_llava.ipynb`, set the accelerator to **GPU T4 x2** and turn **Internet on**, and save a GitHub token with read access to this repo as the Kaggle secret `GITHUB_TOKEN` (Add-ons > Secrets). The first code cell clones the repo with it.
 
 LLaVA-1.5-7B in fp16 needs about 14 GB for weights. On 2x T4 `device_map="auto"` splits it across both cards. The model is deliberately not quantised: 4-bit weights change the token probabilities the gate is built on.
 
