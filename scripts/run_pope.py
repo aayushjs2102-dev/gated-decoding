@@ -36,6 +36,9 @@ def main(argv=None):
     ap.add_argument("--beta", type=float, default=0.1)
     ap.add_argument("--tau-evidence", type=float, default=1.0)
     ap.add_argument("--tau-entropy", type=float, default=2.0)
+    ap.add_argument("--match-fire-rate", type=float, default=None,
+                    help="set both gate thresholds from the greedy run so each gate fires on this share of "
+                         "answers (first token); overrides --tau-*; needs greedy listed first in --modes")
     ap.add_argument("--max-new-tokens", type=int, default=8, help="POPE answers are one word")
     ap.add_argument("--label-overrides", default=None, help="JSON/CSV of corrected labels (e.g. RePOPE)")
     ap.add_argument("--seed", type=int, default=0)
@@ -51,9 +54,13 @@ def main(argv=None):
     model, processor = load_llava(args.model)
     summary = {"args": vars(args), "torch": torch.__version__, "modes": {}}
 
+    if args.match_fire_rate is not None and args.modes[0] != "greedy":
+        ap.error("--match-fire-rate needs greedy as the first mode")
+    tau_ev, tau_ent = args.tau_evidence, args.tau_entropy
+
     for mode in args.modes:
-        cfg = DecodeConfig(mode=mode, alpha=args.alpha, beta=args.beta, tau_evidence=args.tau_evidence,
-                           tau_entropy=args.tau_entropy, max_new_tokens=args.max_new_tokens, seed=args.seed)
+        cfg = DecodeConfig(mode=mode, alpha=args.alpha, beta=args.beta, tau_evidence=tau_ev,
+                           tau_entropy=tau_ent, max_new_tokens=args.max_new_tokens, seed=args.seed)
         records, t0 = [], time.time()
         if torch.cuda.is_available():
             torch.cuda.synchronize()
@@ -76,7 +83,14 @@ def main(argv=None):
         m["sec_per_question"] = secs / len(records)
         summary["modes"][mode] = {"config": asdict(cfg), "metrics": m}
         if mode == "greedy":
-            summary["gate_catch_report"] = gate_catch_report(records)
+            rates = (0.1, 0.2, 0.3, 0.5) if args.match_fire_rate is None else (args.match_fire_rate,)
+            summary["gate_catch_report"] = gate_catch_report(records, fire_rates=rates)
+            if args.match_fire_rate is not None:
+                row = summary["gate_catch_report"]["rows"][0]
+                tau_ev, tau_ent = row["tau_evidence"], row["tau_entropy"]
+                summary["matched_thresholds"] = {"fire_rate": args.match_fire_rate,
+                                                 "tau_evidence": tau_ev, "tau_entropy": tau_ent}
+                print(f"matched fire rate {args.match_fire_rate}: tau_evidence={tau_ev:.3f} tau_entropy={tau_ent:.3f}")
         print(f"[{mode}] " + "  ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}" for k, v in m.items()))
 
     if torch.cuda.is_available():
