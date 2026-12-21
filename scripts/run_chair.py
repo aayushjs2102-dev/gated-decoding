@@ -1,0 +1,129 @@
+"""Caption COCO images with LLaVA-1.5 under each decoding mode and score with CHAIR.
+
+Needs COCO val2017 images and annotations (see notebooks/kaggle_chair_llava.ipynb):
+    python scripts/run_chair.py --coco-dir /kaggle/working/coco --n 200 \
+        --modes greedy vcd entropy_gate evidence_gate --match-fire-rate 0.2 --out results/chair200
+
+Besides CHAIR-s / CHAIR-i / object recall / caption length per mode, the greedy
+run also records, for every object word, the visual evidence and entropy at the
+step that produced it. `object_detection` in summary.json then reports how well
+each signal separates hallucinated from real objects (AUROC), overall and among
+words the model was confident about.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import sys
+import time
+from dataclasses import asdict
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+
+import torch  # noqa: E402
+from PIL import Image  # noqa: E402
+
+from gatedvcd import MODES, DecodeConfig, generate  # noqa: E402
+from gatedvcd.analysis import _quantile, object_detection_report  # noqa: E402
+from gatedvcd.blank import BLANKS  # noqa: E402
+from gatedvcd.chair import Chair, chair_metrics, load_coco_ground_truth, load_synonyms, token_step_for_char  # noqa: E402
+from gatedvcd.models import LLAVA_15_7B, llava_two_branch, load_llava  # noqa: E402
+
+PROMPT = "Please describe this image in detail."
+
+
+def mention_records(chair, caption, gt, token_ids, steps, tokenizer):
+    cumulative = [tokenizer.decode(token_ids[: i + 1], skip_special_tokens=True).strip() for i in range(len(token_ids))]
+    out = []
+    for m in chair.mentions(caption):
+        k = token_step_for_char(cumulative, m.char)
+        s = steps[k]
+        out.append({"word": m.word, "obj": m.obj, "hallucinated": m.obj not in gt, "step": k,
+                    "evidence": s["evidence"], "entropy": s["entropy"], "top1_prob": s["top1_prob"]})
+    return out
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default=LLAVA_15_7B)
+    ap.add_argument("--coco-dir", required=True, help="folder with val2017/ and annotations/")
+    ap.add_argument("--n", type=int, default=200)
+    ap.add_argument("--modes", nargs="+", default=list(MODES), choices=MODES)
+    ap.add_argument("--blank", default="vcd_noise", choices=BLANKS)
+    ap.add_argument("--alpha", type=float, default=1.0)
+    ap.add_argument("--beta", type=float, default=0.1)
+    ap.add_argument("--tau-evidence", type=float, default=0.0)
+    ap.add_argument("--tau-entropy", type=float, default=1.0)
+    ap.add_argument("--match-fire-rate", type=float, default=None,
+                    help="set both thresholds from the greedy run so each gate fires on this share of tokens")
+    ap.add_argument("--max-new-tokens", type=int, default=256)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--synonyms", default=None, help="local CHAIR synonyms.txt (default: download)")
+    ap.add_argument("--out", default="results/chair")
+    args = ap.parse_args(argv)
+    if args.match_fire_rate is not None and args.modes[0] != "greedy":
+        ap.error("--match-fire-rate needs greedy as the first mode")
+
+    os.makedirs(args.out, exist_ok=True)
+    chair = Chair(load_synonyms(args.synonyms))
+    ann = os.path.join(args.coco_dir, "annotations")
+    gt_all = load_coco_ground_truth(os.path.join(ann, "instances_val2017.json"),
+                                    os.path.join(ann, "captions_val2017.json"), chair)
+    with open(os.path.join(ann, "instances_val2017.json")) as f:
+        files = {im["id"]: im["file_name"] for im in json.load(f)["images"]}
+    ids = sorted(i for i in files if gt_all.get(i))
+    ids = sorted(random.Random(args.seed).sample(ids, min(args.n, len(ids))))
+    print(f"{len(ids)} COCO val2017 images")
+
+    model, processor = load_llava(args.model)
+    tau_ev, tau_ent = args.tau_evidence, args.tau_entropy
+    summary = {"args": vars(args), "prompt": PROMPT, "modes": {}}
+
+    for mode in args.modes:
+        cfg = DecodeConfig(mode=mode, alpha=args.alpha, beta=args.beta, tau_evidence=tau_ev, tau_entropy=tau_ent,
+                           max_new_tokens=args.max_new_tokens, seed=args.seed)
+        records, mentions, t0 = [], [], time.time()
+        for i, imid in enumerate(ids):
+            image = Image.open(os.path.join(args.coco_dir, "val2017", files[imid]))
+            lm = llava_two_branch(model, processor, image, PROMPT, blank=args.blank, seed=args.seed)
+            res = generate(lm, cfg)
+            d = res.to_dict()
+            rec = {"image_id": imid, "caption": res.text, "gate_rate": d["gate_rate"], "n_tokens": len(res.token_ids),
+                   "steps": [{k: s[k] for k in ("evidence", "entropy", "top1_prob", "gated", "changed")} for s in d["steps"]]}
+            if mode == "greedy":
+                rec["mentions"] = mention_records(chair, res.text, gt_all[imid], res.token_ids, rec["steps"], processor.tokenizer)
+                mentions += rec["mentions"]
+            records.append(rec)
+            if i % 25 == 0:
+                print(f"[{mode}] {i}/{len(ids)} {res.text[:120]!r}")
+        secs = time.time() - t0
+        with open(os.path.join(args.out, f"{mode}.jsonl"), "w") as f:
+            for r in records:
+                f.write(json.dumps(r) + "\n")
+        m = chair_metrics([r["caption"] for r in records], [gt_all[r["image_id"]] for r in records], chair)
+        m["gate_rate"] = sum(r["gate_rate"] for r in records) / len(records)
+        m["sec_per_image"] = secs / len(records)
+        summary["modes"][mode] = {"config": asdict(cfg), "metrics": m}
+        print(f"[{mode}] " + "  ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}" for k, v in m.items()))
+
+        if mode == "greedy":
+            summary["object_detection"] = object_detection_report(mentions)
+            print("object_detection:", json.dumps(summary["object_detection"], indent=1))
+            if args.match_fire_rate is not None:
+                steps = [s for r in records for s in r["steps"]]
+                tau_ev = _quantile([s["evidence"] for s in steps], args.match_fire_rate)
+                tau_ent = _quantile([s["entropy"] for s in steps], 1 - args.match_fire_rate)
+                summary["matched_thresholds"] = {"fire_rate": args.match_fire_rate, "tau_evidence": tau_ev, "tau_entropy": tau_ent}
+                print(f"matched fire rate {args.match_fire_rate}: tau_evidence={tau_ev:.3f} tau_entropy={tau_ent:.3f}")
+
+    if torch.cuda.is_available():
+        summary["peak_gpu_mem_gb"] = torch.cuda.max_memory_allocated() / 1e9
+    with open(os.path.join(args.out, "summary.json"), "w") as f:
+        json.dump(summary, f, indent=2)
+    print(f"wrote {args.out}/summary.json")
+
+
+if __name__ == "__main__":
+    main()

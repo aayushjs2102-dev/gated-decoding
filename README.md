@@ -23,10 +23,14 @@ src/gatedvcd/
   decoding.py   one decoding loop, four modes: greedy | vcd | entropy_gate | evidence_gate
   blank.py      blank images: black, gray, noise (image space); zeros, vcd_noise (pixel tensor)
   models.py     LLaVA-1.5 loader (fp16) and a two-branch wrapper with one KV cache per branch
+  chair.py      CHAIR-s / CHAIR-i with COCO synonyms; keeps each object word's position for token-level analysis
   pope.py       POPE loader (lmms-lab/POPE), label overrides (for RePOPE), strict yes/no parsing, metrics
   analysis.py   week-6 check: confident errors caught by each gate at a matched intervention budget
 scripts/run_pope.py            CLI that runs every mode on a POPE slice and writes jsonl + summary.json
+scripts/run_chair.py           COCO captioning with CHAIR, object recall, length, and per-object-word detection AUROC
+scripts/compare_runs.py        lists the POPE answers each mode changed relative to greedy
 notebooks/kaggle_pope_llava.ipynb   Kaggle notebook: smoke test, 100-question comparison, plots, GPU-hour estimate
+notebooks/kaggle_chair_llava.ipynb  Kaggle notebook: 200 COCO captions per mode, CHAIR + detection AUROC
 tests/                         unit tests + a tiny random LLaVA that checks the KV-cache path on CPU
 ```
 
@@ -69,5 +73,4 @@ The `greedy` run logs evidence without changing the output, and `summary.json` t
 
 * **HALMES** baseline: add as another mode in `decoding.choose_token` once its gating rule is reimplemented from the paper.
 * **Qwen3-VL-8B** and InternVL3.5 wrappers (add a `*_two_branch` builder in `models.py`; `TwoBranchHF` is model-agnostic).
-* CHAIR / object-recall and caption-length metrics for open-ended captions.
 * Batched decoding (currently batch size 1, which is simplest to get right and fine for timing).

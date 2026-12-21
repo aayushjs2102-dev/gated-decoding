@@ -56,3 +56,40 @@ def gate_catch_report(records: list[dict], conf_threshold: float = 0.9,
                      "evidence_fires_on_correct": share([s for s in st if s["correct"]], fires_ev)})
     return {"n": len(st), "n_errors": len(errors), "n_confident_errors": len(conf_err),
             "conf_threshold": conf_threshold, "rows": rows}
+
+
+def auroc(scores_pos: list[float], scores_neg: list[float]) -> float:
+    """P(score of a random positive > score of a random negative), ties count half."""
+    if not scores_pos or not scores_neg:
+        return math.nan
+    allv = sorted([(s, 1) for s in scores_pos] + [(s, 0) for s in scores_neg])
+    rank_sum, i = 0.0, 0
+    while i < len(allv):
+        j = i
+        while j < len(allv) and allv[j][0] == allv[i][0]:
+            j += 1
+        avg_rank = (i + j + 1) / 2  # 1-based average rank of the tie block
+        rank_sum += avg_rank * sum(lbl for _, lbl in allv[i:j])
+        i = j
+    n_pos, n_neg = len(scores_pos), len(scores_neg)
+    return (rank_sum - n_pos * (n_pos + 1) / 2) / (n_pos * n_neg)
+
+
+def object_detection_report(mentions: list[dict], conf_threshold: float = 0.9) -> dict:
+    """How well does each signal flag hallucinated object words in captions?
+
+    `mentions`: one dict per object mention in ungated captions, with keys
+    hallucinated (bool), evidence, entropy, top1_prob (from the step that emitted
+    the word's first token). Higher score = more suspicious: -evidence for the
+    evidence gate, entropy for the entropy gate.
+    """
+    hal = [m for m in mentions if m["hallucinated"]]
+    ok = [m for m in mentions if not m["hallucinated"]]
+    conf_hal = [m for m in hal if m["top1_prob"] >= conf_threshold]
+    conf_ok = [m for m in ok if m["top1_prob"] >= conf_threshold]
+    return {"n_mentions": len(mentions), "n_hallucinated": len(hal), "n_confident_hallucinated": len(conf_hal),
+            "auroc_evidence": auroc([-m["evidence"] for m in hal], [-m["evidence"] for m in ok]),
+            "auroc_entropy": auroc([m["entropy"] for m in hal], [m["entropy"] for m in ok]),
+            "auroc_low_confidence": auroc([-m["top1_prob"] for m in hal], [-m["top1_prob"] for m in ok]),
+            "confident_only_auroc_evidence": auroc([-m["evidence"] for m in conf_hal], [-m["evidence"] for m in conf_ok]),
+            "confident_only_auroc_entropy": auroc([m["entropy"] for m in conf_hal], [m["entropy"] for m in conf_ok])}
