@@ -51,6 +51,8 @@ def main(argv=None):
     ap.add_argument("--model", default=LLAVA_15_7B)
     ap.add_argument("--coco-dir", required=True, help="folder with val2017/ and annotations/")
     ap.add_argument("--n", type=int, default=200)
+    ap.add_argument("--first", type=int, default=None,
+                    help="after sampling --n images, keep only the first K (a subset of the same images, for short runs)")
     ap.add_argument("--modes", nargs="+", default=list(MODES), choices=list(MODES) + ["combined_gate"])
     ap.add_argument("--gate-file", default=None,
                     help="combined gate JSON from fit_combined_gate.py; also supplies matched tau_entropy / tau_evidence "
@@ -91,6 +93,8 @@ def main(argv=None):
         ap.error("combined_gate needs --gate-file")
     ids = sorted(i for i in files if gt_all.get(i) and i not in exclude)
     ids = sorted(random.Random(args.seed).sample(ids, min(args.n, len(ids))))
+    if args.first:
+        ids = ids[: args.first]
     print(f"{len(ids)} COCO val2017 images")
 
     model, processor = load_llava(args.model)
