@@ -29,7 +29,8 @@ from gatedvcd import MODES, DecodeConfig, generate  # noqa: E402
 from gatedvcd.analysis import _quantile, object_detection_report  # noqa: E402
 from gatedvcd.blank import BLANKS  # noqa: E402
 from gatedvcd.chair import Chair, chair_metrics, load_coco_ground_truth, load_synonyms, token_step_for_char  # noqa: E402
-from gatedvcd.models import LLAVA_15_7B, llava_two_branch, load_llava  # noqa: E402
+from gatedvcd.combined import CombinedGate, MultiBranchHF, generate_combined  # noqa: E402
+from gatedvcd.models import LLAVA_15_7B, llava_inputs, llava_two_branch, load_llava  # noqa: E402
 
 PROMPT = "Please describe this image in detail."
 
@@ -50,7 +51,10 @@ def main(argv=None):
     ap.add_argument("--model", default=LLAVA_15_7B)
     ap.add_argument("--coco-dir", required=True, help="folder with val2017/ and annotations/")
     ap.add_argument("--n", type=int, default=200)
-    ap.add_argument("--modes", nargs="+", default=list(MODES), choices=MODES)
+    ap.add_argument("--modes", nargs="+", default=list(MODES), choices=list(MODES) + ["combined_gate"])
+    ap.add_argument("--gate-file", default=None,
+                    help="combined gate JSON from fit_combined_gate.py; also supplies matched tau_entropy / tau_evidence "
+                         "and the probe images, which are excluded here so evaluation is on unseen images")
     ap.add_argument("--blank", default="vcd_noise", choices=BLANKS)
     ap.add_argument("--alpha", type=float, default=1.0)
     ap.add_argument("--beta", type=float, default=0.1)
@@ -73,7 +77,19 @@ def main(argv=None):
                                     os.path.join(ann, "captions_val2017.json"), chair)
     with open(os.path.join(ann, "instances_val2017.json")) as f:
         files = {im["id"]: im["file_name"] for im in json.load(f)["images"]}
-    ids = sorted(i for i in files if gt_all.get(i))
+    gate = CombinedGate.load(args.gate_file) if args.gate_file else None
+    exclude = set()
+    if args.gate_file:
+        with open(args.gate_file) as f:
+            gd = json.load(f)
+        exclude = set(gd["train_image_ids"])
+        if args.match_fire_rate is None:
+            args.tau_entropy, args.tau_evidence = gd["tau_entropy"], gd["tau_evidence"]
+            print(f"thresholds from gate file (fire rate {gd['fire_rate']}): tau_entropy={args.tau_entropy:.3f} "
+                  f"tau_evidence={args.tau_evidence:.3f} combined tau={gate.tau:.3f}")
+    if "combined_gate" in args.modes and gate is None:
+        ap.error("combined_gate needs --gate-file")
+    ids = sorted(i for i in files if gt_all.get(i) and i not in exclude)
     ids = sorted(random.Random(args.seed).sample(ids, min(args.n, len(ids))))
     print(f"{len(ids)} COCO val2017 images")
 
@@ -82,13 +98,21 @@ def main(argv=None):
     summary = {"args": vars(args), "prompt": PROMPT, "modes": {}}
 
     for mode in args.modes:
-        cfg = DecodeConfig(mode=mode, alpha=args.alpha, beta=args.beta, tau_evidence=tau_ev, tau_entropy=tau_ent,
+        cfg = DecodeConfig(mode="greedy" if mode == "combined_gate" else mode, alpha=args.alpha, beta=args.beta, tau_evidence=tau_ev, tau_entropy=tau_ent,
                            max_new_tokens=args.max_new_tokens, seed=args.seed)
         records, mentions, t0 = [], [], time.time()
         for i, imid in enumerate(ids):
             image = Image.open(os.path.join(args.coco_dir, "val2017", files[imid]))
-            lm = llava_two_branch(model, processor, image, PROMPT, blank=args.blank, seed=args.seed)
-            res = generate(lm, cfg)
+            if mode == "combined_gate":
+                inputs_v = llava_inputs(model, processor, image, PROMPT)
+                blanks = sorted(set(gate.blanks) | {args.blank})
+                inputs_b = {b: llava_inputs(model, processor, image, PROMPT, b, args.seed, inputs_v) for b in blanks}
+                lm = MultiBranchHF(model, processor.tokenizer, inputs_v, inputs_b)
+                res = generate_combined(lm, gate, contrast_blank=args.blank, alpha=args.alpha, beta=args.beta,
+                                        max_new_tokens=args.max_new_tokens)
+            else:
+                lm = llava_two_branch(model, processor, image, PROMPT, blank=args.blank, seed=args.seed)
+                res = generate(lm, cfg)
             d = res.to_dict()
             rec = {"image_id": imid, "caption": res.text, "gate_rate": d["gate_rate"], "n_tokens": len(res.token_ids),
                    "steps": [{k: s[k] for k in ("evidence", "entropy", "top1_prob", "gated", "changed")} for s in d["steps"]]}
@@ -105,7 +129,9 @@ def main(argv=None):
         m = chair_metrics([r["caption"] for r in records], [gt_all[r["image_id"]] for r in records], chair)
         m["gate_rate"] = sum(r["gate_rate"] for r in records) / len(records)
         m["sec_per_image"] = secs / len(records)
-        summary["modes"][mode] = {"config": asdict(cfg), "metrics": m}
+        conf = asdict(cfg) if mode != "combined_gate" else {"gate_file": args.gate_file, "tau": gate.tau, "blanks": gate.blanks,
+                                                             "contrast_blank": args.blank, "alpha": args.alpha, "beta": args.beta}
+        summary["modes"][mode] = {"config": conf, "metrics": m}
         print(f"[{mode}] " + "  ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}" for k, v in m.items()))
 
         if mode == "greedy":
