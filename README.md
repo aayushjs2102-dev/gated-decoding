@@ -30,6 +30,7 @@ scripts/run_pope.py            CLI that runs every mode on a POPE slice and writ
 scripts/run_chair.py           COCO captioning with CHAIR, object recall, length, and per-object-word detection AUROC
 scripts/compare_runs.py        lists the POPE answers each mode changed relative to greedy
 scripts/evidence_probe.py      one greedy caption per image, evidence against several blanks at once (incl. text-only), AUROC per blank
+scripts/analyze_probe.py       CPU analysis of probe.jsonl: does evidence add to entropy? (cross-validated AUROC, bootstrap CIs)
 notebooks/kaggle_pope_llava.ipynb   Kaggle notebook: smoke test, 100-question comparison, plots, GPU-hour estimate
 notebooks/kaggle_chair_llava.ipynb  Kaggle notebook: 200 COCO captions per mode, CHAIR + detection AUROC
 notebooks/kaggle_evidence_probe.ipynb  Kaggle notebook for the evidence probe

@@ -5,3 +5,4 @@ datasets>=2.18
 pillow
 numpy
 pytest
+scikit-learn  # only for scripts/analyze_probe.py
