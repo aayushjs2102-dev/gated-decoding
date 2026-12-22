@@ -21,7 +21,7 @@ Unlike an entropy ("unsure") gate, this also fires on **confident** tokens that 
 ```
 src/gatedvcd/
   decoding.py   one decoding loop, four modes: greedy | vcd | entropy_gate | evidence_gate
-  blank.py      blank images: black, gray, noise (image space); zeros, vcd_noise (pixel tensor)
+  blank.py      blank images: black, gray, noise (image space); zeros, vcd_noise (pixel tensor); text_only (no image)
   models.py     LLaVA-1.5 loader (fp16) and a two-branch wrapper with one KV cache per branch
   chair.py      CHAIR-s / CHAIR-i with COCO synonyms; keeps each object word's position for token-level analysis
   pope.py       POPE loader (lmms-lab/POPE), label overrides (for RePOPE), strict yes/no parsing, metrics
@@ -29,8 +29,10 @@ src/gatedvcd/
 scripts/run_pope.py            CLI that runs every mode on a POPE slice and writes jsonl + summary.json
 scripts/run_chair.py           COCO captioning with CHAIR, object recall, length, and per-object-word detection AUROC
 scripts/compare_runs.py        lists the POPE answers each mode changed relative to greedy
+scripts/evidence_probe.py      one greedy caption per image, evidence against several blanks at once (incl. text-only), AUROC per blank
 notebooks/kaggle_pope_llava.ipynb   Kaggle notebook: smoke test, 100-question comparison, plots, GPU-hour estimate
 notebooks/kaggle_chair_llava.ipynb  Kaggle notebook: 200 COCO captions per mode, CHAIR + detection AUROC
+notebooks/kaggle_evidence_probe.ipynb  Kaggle notebook for the evidence probe
 tests/                         unit tests + a tiny random LLaVA that checks the KV-cache path on CPU
 ```
 

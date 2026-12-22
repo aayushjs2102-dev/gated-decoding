@@ -7,6 +7,8 @@ Image-space variants (made before the processor):
 Pixel-tensor variants (applied after the processor, to `pixel_values`):
   zeros     - all-zero pixel_values, i.e. the dataset-mean colour after normalisation
   vcd_noise - diffusion noise as in the VCD paper (noise_step=500 of 1000)
+No image at all:
+  text_only - the same prompt with the image removed: the pure language prior
 """
 from __future__ import annotations
 
@@ -16,7 +18,8 @@ from PIL import Image
 
 IMAGE_BLANKS = ("black", "gray", "noise")
 TENSOR_BLANKS = ("zeros", "vcd_noise")
-BLANKS = IMAGE_BLANKS + TENSOR_BLANKS
+TEXT_BLANKS = ("text_only",)
+BLANKS = IMAGE_BLANKS + TENSOR_BLANKS + TEXT_BLANKS
 
 
 def make_blank_image(image: Image.Image, kind: str, seed: int = 0) -> Image.Image:

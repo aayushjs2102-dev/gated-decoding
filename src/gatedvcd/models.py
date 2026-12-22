@@ -10,7 +10,7 @@ import inspect
 import torch
 from PIL import Image
 
-from .blank import IMAGE_BLANKS, blank_pixel_values, make_blank_image
+from .blank import IMAGE_BLANKS, TEXT_BLANKS, blank_pixel_values, make_blank_image
 
 LLAVA_15_7B = "llava-hf/llava-1.5-7b-hf"
 POPE_SUFFIX = " Answer the question using a single word or phrase."
@@ -29,8 +29,8 @@ def load_llava(model_id: str = LLAVA_15_7B, dtype=torch.float16, device_map="aut
     return model, processor
 
 
-def llava_prompt(question: str) -> str:
-    return f"USER: <image>\n{question} ASSISTANT:"
+def llava_prompt(question: str, with_image: bool = True) -> str:
+    return f"USER: <image>\n{question} ASSISTANT:" if with_image else f"USER: {question} ASSISTANT:"
 
 
 class _Branch:
@@ -87,22 +87,32 @@ class TwoBranchHF:
         return self.tokenizer.decode(token_ids, skip_special_tokens=True).strip()
 
 
-def llava_two_branch(model, processor, image: Image.Image, question: str,
-                     blank: str = "black", seed: int = 0) -> TwoBranchHF:
-    image = image.convert("RGB")
-    prompt = llava_prompt(question)
+def llava_inputs(model, processor, image: Image.Image, question: str, blank: str | None = None,
+                 seed: int = 0, inputs_v: dict | None = None) -> dict:
+    """Processor outputs for the real image (blank=None) or for one blank variant."""
     device = model.device
     dtype = next(model.parameters()).dtype
+    image = image.convert("RGB")
 
     def proc(img):
-        inp = processor(images=img, text=prompt, return_tensors="pt").to(device)
+        inp = processor(images=img, text=llava_prompt(question), return_tensors="pt").to(device)
         inp["pixel_values"] = inp["pixel_values"].to(dtype)
         return dict(inp)
 
-    inputs_v = proc(image)
+    if blank is None:
+        return proc(image)
+    if blank in TEXT_BLANKS:
+        return dict(processor.tokenizer(llava_prompt(question, with_image=False), return_tensors="pt").to(device))
     if blank in IMAGE_BLANKS:
-        inputs_b = proc(make_blank_image(image, blank, seed))
-    else:
-        inputs_b = dict(inputs_v)
-        inputs_b["pixel_values"] = blank_pixel_values(inputs_v["pixel_values"], blank, seed)
+        return proc(make_blank_image(image, blank, seed))
+    inputs_v = inputs_v if inputs_v is not None else proc(image)
+    out = dict(inputs_v)
+    out["pixel_values"] = blank_pixel_values(inputs_v["pixel_values"], blank, seed)
+    return out
+
+
+def llava_two_branch(model, processor, image: Image.Image, question: str,
+                     blank: str = "black", seed: int = 0) -> TwoBranchHF:
+    inputs_v = llava_inputs(model, processor, image, question)
+    inputs_b = llava_inputs(model, processor, image, question, blank, seed, inputs_v)
     return TwoBranchHF(model, processor.tokenizer, inputs_v, inputs_b)
