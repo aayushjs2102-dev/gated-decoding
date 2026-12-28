@@ -48,7 +48,16 @@ class _Branch:
         self.attention_mask = inputs["attention_mask"]
         out = self.model(**inputs, use_cache=True)
         self.cache = getattr(out, "past_key_values", None) or getattr(out, "cache", None)
+        self.prompt_len = self.cache.get_seq_length()
+        self.prompt_mask_len = self.attention_mask.shape[1]
         return out.logits[0, -1]
+
+    def rollback(self, n_generated: int) -> None:
+        """Forget everything after the first `n_generated` generated tokens."""
+        extra = self.cache.get_seq_length() - (self.prompt_len + n_generated)
+        if extra > 0:
+            self.cache.crop(-extra)     # a negative count works on transformers 4.x and 5.x; an absolute length does not
+        self.attention_mask = self.attention_mask[:, : self.prompt_mask_len + n_generated]
 
     def step(self, token_id: int) -> torch.Tensor:
         dev = self.attention_mask.device

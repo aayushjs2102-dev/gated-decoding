@@ -41,9 +41,11 @@ class CombinedGate:
         return 1 / (1 + math.exp(-z))
 
 
-def step_features(logp_v: torch.Tensor, logp_blanks: dict[str, torch.Tensor], position: int) -> dict[str, float]:
+def step_features(logp_v: torch.Tensor, logp_blanks: dict[str, torch.Tensor], position: int,
+                  token: int | None = None) -> dict[str, float]:
+    """Signals for `token`, by default the image branch's top candidate."""
     p = logp_v.exp()
-    top1 = int(logp_v.argmax())
+    top1 = int(logp_v.argmax()) if token is None else token
     feats = {"entropy": float(-(p * logp_v).sum()), "top1_prob": float(p[top1]), "log_position": math.log1p(position)}
     for b, lpb in logp_blanks.items():
         feats[f"ev_{b}"] = float(logp_v[top1] - lpb[top1])
@@ -66,6 +68,10 @@ class MultiBranchHF:
 
     def step(self, token_id: int):
         return self.v.step(token_id), {k: br.step(token_id) for k, br in self.b.items()}
+
+    def rollback(self, n_generated: int):
+        for br in (self.v, *self.b.values()):
+            br.rollback(n_generated)
 
     def decode(self, ids):
         return self.tokenizer.decode(ids, skip_special_tokens=True).strip()
