@@ -5,7 +5,10 @@ caption names an object, a detector scores that word from the statistics of the
 step that produced it. If the word is flagged, decoding rolls back to just before
 it, blocks its first token at that position and continues from there. The
 replacement is scored in the same way. After `max_tries` blocked words at one
-position, the least suspicious word tried there is used, so decoding always ends.
+position it gives up there, in one of two ways:
+  keep  use the least suspicious word tried at that position
+  skip  drop the sentence: go back to its start and open it with a different
+        token, and if that sentence also fails, end the caption there
 
 Later mentions of an accepted object are not scored: in the probe captions only
 5% of repeat mentions are invented, against 27% of first mentions.
@@ -47,10 +50,11 @@ def random_detector(rate: float, rng: random.Random) -> Detector:
 @dataclass
 class RewriteResult(GenerationResult):
     checks: list[dict] = field(default_factory=list)  # every scored word, in order
+    n_skipped: int = 0                                # sentences dropped (give_up="skip")
     n_forward: int = 0                                # single-token steps run, including discarded ones
 
     def to_dict(self) -> dict:
-        return {**super().to_dict(), "checks": self.checks, "n_forward": self.n_forward}
+        return {**super().to_dict(), "checks": self.checks, "n_forward": self.n_forward, "n_skipped": self.n_skipped}
 
 
 def finished_mentions(chair: Chair, text: str, final: bool) -> list:
@@ -70,7 +74,10 @@ def finished_mentions(chair: Chair, text: str, final: bool) -> list:
 
 
 @torch.no_grad()
-def generate_rewrite(lm, chair: Chair, detect: Detector, max_new_tokens: int = 256, max_tries: int = 5) -> RewriteResult:
+def generate_rewrite(lm, chair: Chair, detect: Detector, max_new_tokens: int = 256, max_tries: int = 5,
+                     give_up: str = "keep") -> RewriteResult:
+    if give_up not in ("keep", "skip"):
+        raise ValueError(f"give_up must be 'keep' or 'skip', got {give_up!r}")
     logits_v, logits_b = lm.prefill()
     history = [(logits_v, logits_b)]            # history[k] is what token k is chosen from
     ids: list[int] = []
@@ -80,6 +87,7 @@ def generate_rewrite(lm, chair: Chair, detect: Detector, max_new_tokens: int = 2
     tried: dict[int, list[tuple[float, int]]] = {}   # position -> (risk, token) already blocked there
     forced: dict[int, int] = {}                      # positions where max_tries was reached
     accepted: dict[int, str] = {}                    # character offset -> accepted object
+    failed: dict[int, int] = {}                      # sentence start -> sentences dropped there
     res = RewriteResult(token_ids=ids, steps=steps)
 
     while True:
@@ -118,13 +126,24 @@ def generate_rewrite(lm, chair: Chair, detect: Detector, max_new_tokens: int = 2
                 accepted[m.char] = m.obj
                 continue
             tried.setdefault(pos, []).append((risk, ids[pos]))
+            char = m.char
             if len(tried[pos]) >= max_tries:
-                forced[pos] = min(tried[pos])[1]
-            for later in [p for p in tried if p > pos]:
-                del tried[later]
-                forced.pop(later, None)
+                sentence = max((e.end() for e in re.finditer(r"[.!?]\s+", texts[-1][: m.char])), default=0)
+                if give_up == "skip" and sentence > 0:
+                    pos, char = token_step_for_char(texts, sentence), sentence
+                    failed[pos] = failed.get(pos, 0) + 1
+                    if failed[pos] == 1:
+                        tried.setdefault(pos, []).append((risk, ids[pos]))
+                    else:
+                        forced[pos] = min(lm.eos_token_ids)
+                    res.n_skipped += 1
+                else:
+                    forced[pos] = min(tried[pos])[1]
+            for d in (tried, forced, failed):
+                for later in [p for p in d if p > pos]:
+                    del d[later]
             del ids[pos:], texts[pos:], steps[pos:], feats[pos:], history[pos + 1:]
-            accepted = {c: o for c, o in accepted.items() if c < m.char}
+            accepted = {c: o for c, o in accepted.items() if c < char}
             lm.rollback(pos)
             rolled_back = True
             break

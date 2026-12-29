@@ -112,3 +112,19 @@ def test_rollback_matches_full_forward(model):  # noqa: F811
         ids = torch.cat([inp["input_ids"], torch.tensor([r.token_ids])], 1)
         full = model(input_ids=ids, attention_mask=torch.ones_like(ids), pixel_values=inp["pixel_values"]).logits[0, -1]
         assert torch.allclose(cached, full, atol=1e-4)
+
+
+def test_skip_drops_the_sentence_then_ends(monkeypatch):
+    prefs = {"": [" a"], "a": [" dog"], "a dog": ["."], "a dog.": [" a", " and"],
+             "a dog. a": [" fork", " cat"], "a dog. and": [" a"], "a dog. and a": [" fork", " cat"]}
+    for text in ("a dog. a fork", "a dog. a cat", "a dog. and a fork", "a dog. and a cat"):
+        prefs[text] = ["."]
+    r = run(prefs, flag_words("fork", "cat"), monkeypatch, max_tries=2, give_up="skip")
+    assert r.text == "a dog." and r.n_skipped == 2 and r.token_ids[-1] == EOS
+    ok = run(prefs, flag_words("fork"), monkeypatch, max_tries=2, give_up="skip")
+    assert ok.text == "a dog. a cat." and ok.n_skipped == 0
+
+
+def test_skip_falls_back_to_keep_in_first_sentence(monkeypatch):
+    r = run(PREFS, flag_words("fork", "cat", "car"), monkeypatch, max_tries=3, give_up="skip")
+    assert r.text == "a dog and a cat." and r.n_skipped == 0

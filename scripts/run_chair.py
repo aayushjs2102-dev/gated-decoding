@@ -33,7 +33,7 @@ from gatedvcd.combined import CombinedGate, MultiBranchHF, generate_combined  # 
 from gatedvcd.rewrite import gate_detector, generate_rewrite, random_detector  # noqa: E402
 from gatedvcd.models import LLAVA_15_7B, llava_inputs, llava_two_branch, load_llava  # noqa: E402
 
-REWRITE_MODES = ("rewrite_basic", "rewrite_evidence", "rewrite_random")
+REWRITE_MODES = ("rewrite_basic", "rewrite_evidence", "rewrite_random", "rewrite_skip")
 PROMPT = "Please describe this image in detail."
 
 
@@ -62,6 +62,8 @@ def main(argv=None):
     ap.add_argument("--rewrite-gates", default="gates",
                     help="folder with rewrite_basic.json and rewrite_evidence.json from fit_rewrite_gate.py")
     ap.add_argument("--max-tries", type=int, default=5, help="rewrite modes: words blocked at one position before giving up")
+    ap.add_argument("--exclude-ids", default=None, help="JSON list of image ids to leave out, e.g. images used in earlier runs")
+    ap.add_argument("--no-log-evidence", action="store_true", help="greedy mode: skip the blank branch (half the cost)")
     ap.add_argument("--blank", default="vcd_noise", choices=BLANKS)
     ap.add_argument("--alpha", type=float, default=1.0)
     ap.add_argument("--beta", type=float, default=0.1)
@@ -103,6 +105,9 @@ def main(argv=None):
             gd = json.load(f)
         exclude |= set(gd["train_image_ids"])
         random_rate = gd["flag_rate"]
+    if args.exclude_ids:
+        with open(args.exclude_ids) as f:
+            exclude |= set(json.load(f))
     if "combined_gate" in args.modes and gate is None:
         ap.error("combined_gate needs --gate-file")
     ids = sorted(i for i in files if gt_all.get(i) and i not in exclude)
@@ -117,7 +122,7 @@ def main(argv=None):
 
     for mode in args.modes:
         cfg = DecodeConfig(mode="greedy" if mode == "combined_gate" or mode in REWRITE_MODES else mode, alpha=args.alpha, beta=args.beta, tau_evidence=tau_ev, tau_entropy=tau_ent,
-                           max_new_tokens=args.max_new_tokens, seed=args.seed)
+                           max_new_tokens=args.max_new_tokens, seed=args.seed, log_evidence=not args.no_log_evidence)
         records, mentions, t0 = [], [], time.time()
         for i, imid in enumerate(ids):
             image = Image.open(os.path.join(args.coco_dir, "val2017", files[imid]))
@@ -136,7 +141,8 @@ def main(argv=None):
                 lm = MultiBranchHF(model, processor.tokenizer, inputs_v, inputs_b)
                 detect = (random_detector(random_rate, random.Random(f"{args.seed}-{imid}")) if mode == "rewrite_random"
                           else gate_detector(rgate))
-                res = generate_rewrite(lm, chair, detect, args.max_new_tokens, args.max_tries)
+                res = generate_rewrite(lm, chair, detect, args.max_new_tokens, args.max_tries,
+                                       give_up="skip" if mode == "rewrite_skip" else "keep")
             else:
                 lm = llava_two_branch(model, processor, image, PROMPT, blank=args.blank, seed=args.seed)
                 res = generate(lm, cfg)
@@ -144,7 +150,7 @@ def main(argv=None):
             rec = {"image_id": imid, "caption": res.text, "gate_rate": d["gate_rate"], "n_tokens": len(res.token_ids),
                    "steps": [{k: s[k] for k in ("evidence", "entropy", "top1_prob", "gated", "changed")} for s in d["steps"]]}
             if mode in REWRITE_MODES:
-                rec["checks"], rec["n_forward"] = d["checks"], d["n_forward"]
+                rec.update({k: d[k] for k in ("checks", "n_forward", "n_skipped")})
             if mode == "greedy":
                 rec["mentions"] = mention_records(chair, res.text, gt_all[imid], res.token_ids, rec["steps"], processor.tokenizer)
                 mentions += rec["mentions"]
@@ -173,6 +179,8 @@ def main(argv=None):
 
         if mode == "greedy":
             summary["object_detection"] = object_detection_report(mentions)
+            if args.no_log_evidence:    # evidence was not measured, so its AUROCs mean nothing
+                summary["object_detection"] = {k: v for k, v in summary["object_detection"].items() if "evidence" not in k}
             print("object_detection:", json.dumps(summary["object_detection"], indent=1))
             if args.match_fire_rate is not None:
                 steps = [s for r in records for s in r["steps"]]
