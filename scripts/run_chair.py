@@ -62,6 +62,9 @@ def main(argv=None):
     ap.add_argument("--rewrite-gates", default="gates",
                     help="folder with rewrite_basic.json and rewrite_evidence.json from fit_rewrite_gate.py")
     ap.add_argument("--max-tries", type=int, default=5, help="rewrite modes: words blocked at one position before giving up")
+    ap.add_argument("--image-ids", default=None,
+                    help="JSON list of image ids to caption, in place of sampling; use it whenever modes run in separate commands, "
+                         "because the sample otherwise depends on which gate files a mode loads")
     ap.add_argument("--exclude-ids", default=None, help="JSON list of image ids to leave out, e.g. images used in earlier runs")
     ap.add_argument("--no-log-evidence", action="store_true", help="greedy mode: skip the blank branch (half the cost)")
     ap.add_argument("--blank", default="vcd_noise", choices=BLANKS)
@@ -112,6 +115,11 @@ def main(argv=None):
         ap.error("combined_gate needs --gate-file")
     ids = sorted(i for i in files if gt_all.get(i) and i not in exclude)
     ids = sorted(random.Random(args.seed).sample(ids, min(args.n, len(ids))))
+    if args.image_ids:
+        with open(args.image_ids) as f:
+            ids = json.load(f)
+        if set(ids) & exclude:
+            ap.error("--image-ids contains images that the gate files or --exclude-ids rule out")
     if args.first:
         ids = ids[: args.first]
     print(f"{len(ids)} COCO val2017 images")
