@@ -62,6 +62,8 @@ def auroc(scores_pos: list[float], scores_neg: list[float]) -> float:
     """P(score of a random positive > score of a random negative), ties count half."""
     if not scores_pos or not scores_neg:
         return math.nan
+    if any(math.isnan(s) for s in (*scores_pos, *scores_neg)):   # unmeasured signal; NaN != NaN would never leave the tie loop
+        return math.nan
     allv = sorted([(s, 1) for s in scores_pos] + [(s, 0) for s in scores_neg])
     rank_sum, i = 0.0, 0
     while i < len(allv):

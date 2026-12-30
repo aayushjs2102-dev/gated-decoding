@@ -40,3 +40,5 @@ def test_auroc():
     assert auroc([3, 4], [1, 2]) == 1.0
     assert auroc([1], [1]) == 0.5
     assert auroc([1, 2], [3, 4]) == 0.0
+    nan = float("nan")
+    assert auroc([nan, nan], [nan, 1.0]) != auroc([nan, nan], [nan, 1.0])   # returns NaN instead of looping forever

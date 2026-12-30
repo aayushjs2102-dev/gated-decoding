@@ -124,6 +124,7 @@ def main(argv=None):
         cfg = DecodeConfig(mode="greedy" if mode == "combined_gate" or mode in REWRITE_MODES else mode, alpha=args.alpha, beta=args.beta, tau_evidence=tau_ev, tau_entropy=tau_ent,
                            max_new_tokens=args.max_new_tokens, seed=args.seed, log_evidence=not args.no_log_evidence)
         records, mentions, t0 = [], [], time.time()
+        out_file = open(os.path.join(args.out, f"{mode}.jsonl"), "w")    # written as we go, so a killed run keeps its captions
         for i, imid in enumerate(ids):
             image = Image.open(os.path.join(args.coco_dir, "val2017", files[imid]))
             if mode == "combined_gate":
@@ -155,12 +156,12 @@ def main(argv=None):
                 rec["mentions"] = mention_records(chair, res.text, gt_all[imid], res.token_ids, rec["steps"], processor.tokenizer)
                 mentions += rec["mentions"]
             records.append(rec)
+            out_file.write(json.dumps(rec) + "\n")
+            out_file.flush()
             if i % 25 == 0:
-                print(f"[{mode}] {i}/{len(ids)} {res.text[:120]!r}")
+                print(f"[{mode}] {i}/{len(ids)} ({(time.time() - t0) / (i + 1):.1f} s/image) {res.text[:120]!r}", flush=True)
         secs = time.time() - t0
-        with open(os.path.join(args.out, f"{mode}.jsonl"), "w") as f:
-            for r in records:
-                f.write(json.dumps(r) + "\n")
+        out_file.close()
         m = chair_metrics([r["caption"] for r in records], [gt_all[r["image_id"]] for r in records], chair)
         m["gate_rate"] = sum(r["gate_rate"] for r in records) / len(records)
         m["sec_per_image"] = secs / len(records)

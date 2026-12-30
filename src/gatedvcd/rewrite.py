@@ -88,6 +88,7 @@ def generate_rewrite(lm, chair: Chair, detect: Detector, max_new_tokens: int = 2
     forced: dict[int, int] = {}                      # positions where max_tries was reached
     accepted: dict[int, str] = {}                    # character offset -> accepted object
     failed: dict[int, int] = {}                      # sentence start -> sentences dropped there
+    max_forward = 4 * max_new_tokens                 # past this budget, stop checking and just finish the caption
     res = RewriteResult(token_ids=ids, steps=steps)
 
     while True:
@@ -117,7 +118,7 @@ def generate_rewrite(lm, chair: Chair, detect: Detector, max_new_tokens: int = 2
             if m.char in accepted:
                 continue
             pos = token_step_for_char(texts, m.char)
-            if pos in forced or m.obj in accepted.values():
+            if pos in forced or m.obj in accepted.values() or res.n_forward >= max_forward:
                 accepted[m.char] = m.obj
                 continue
             risk, flagged = detect(feats[pos])
