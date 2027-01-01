@@ -128,3 +128,9 @@ def test_skip_drops_the_sentence_then_ends(monkeypatch):
 def test_skip_falls_back_to_keep_in_first_sentence(monkeypatch):
     r = run(PREFS, flag_words("fork", "cat", "car"), monkeypatch, max_tries=3, give_up="skip")
     assert r.text == "a dog and a cat." and r.n_skipped == 0
+
+
+def test_sentence_breaks_in_markdown():
+    from gatedvcd.rewrite import SENTENCE_BREAK
+    starts = [m.end() for m in SENTENCE_BREAK.finditer("A cat.\n\n**Left:**\n- a dog.** Then 2.5 cars")]
+    assert ["A cat.\n\n**Left:**\n- a dog.** Then 2.5 cars"[i:i + 4] for i in starts] == ["**Le", "- a ", "Then"]

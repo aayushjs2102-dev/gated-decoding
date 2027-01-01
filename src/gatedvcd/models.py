@@ -13,6 +13,7 @@ from PIL import Image
 from .blank import IMAGE_BLANKS, TEXT_BLANKS, blank_pixel_values, make_blank_image
 
 LLAVA_15_7B = "llava-hf/llava-1.5-7b-hf"
+QWEN3_VL_8B = "Qwen/Qwen3-VL-8B-Instruct"
 POPE_SUFFIX = " Answer the question using a single word or phrase."
 
 
@@ -40,13 +41,22 @@ class _Branch:
     def __init__(self, model):
         self.model = model
         params = inspect.signature(model.forward).parameters
+        # Qwen-VL derives the new token's 3D position from the cache length, and from the whole mask (wrongly, for a
+        # single new token) if one is passed. Our prompts have no padding, so the mask carries no information.
+        self.pass_mask = not hasattr(getattr(model, "model", None), "rope_deltas")
         self.cache_kw = "past_key_values" if "past_key_values" in params else "cache"
         self.cache = None
         self.attention_mask = None
 
+    @staticmethod
+    def _check(logits):
+        if not torch.isfinite(logits).all():
+            raise FloatingPointError("the model returned NaN or inf: this precision does not work here, try --dtype bfloat16")
+
     def prefill(self, inputs: dict) -> torch.Tensor:
         self.attention_mask = inputs["attention_mask"]
         out = self.model(**inputs, use_cache=True)
+        self._check(out.logits[0, -1])
         self.cache = getattr(out, "past_key_values", None) or getattr(out, "cache", None)
         self.prompt_len = self.cache.get_seq_length()
         self.prompt_mask_len = self.attention_mask.shape[1]
@@ -63,8 +73,9 @@ class _Branch:
         dev = self.attention_mask.device
         ids = torch.tensor([[token_id]], device=dev)
         self.attention_mask = torch.cat([self.attention_mask, torch.ones((1, 1), dtype=self.attention_mask.dtype, device=dev)], dim=1)
-        out = self.model(input_ids=ids, attention_mask=self.attention_mask, use_cache=True, **{self.cache_kw: self.cache})
+        out = self.model(input_ids=ids, attention_mask=self.attention_mask if self.pass_mask else None, use_cache=True, **{self.cache_kw: self.cache})
         self.cache = getattr(out, "past_key_values", None) or getattr(out, "cache", None)
+        self._check(out.logits[0, -1])
         return out.logits[0, -1]
 
 
@@ -125,3 +136,35 @@ def llava_two_branch(model, processor, image: Image.Image, question: str,
     inputs_v = llava_inputs(model, processor, image, question)
     inputs_b = llava_inputs(model, processor, image, question, blank, seed, inputs_v)
     return TwoBranchHF(model, processor.tokenizer, inputs_v, inputs_b)
+
+
+def is_llava(model_id: str) -> bool:
+    return "llava-1.5" in model_id.lower()
+
+
+def load_vlm(model_id: str, dtype: str = "float16", device_map="auto"):
+    """Load any Hugging Face image-text chat model for plain and rewrite decoding."""
+    torch_dtype = getattr(torch, dtype)
+    if is_llava(model_id):
+        return load_llava(model_id, torch_dtype, device_map)
+    from transformers import AutoModelForImageTextToText, AutoProcessor
+
+    model = AutoModelForImageTextToText.from_pretrained(model_id, dtype=torch_dtype, device_map=device_map)
+    model.eval()
+    return model, AutoProcessor.from_pretrained(model_id)
+
+
+def vlm_inputs(model, processor, image: Image.Image, question: str) -> dict:
+    """Processor outputs for one image and question, using the model's own chat template."""
+    messages = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": question}]}]
+    text = processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
+    inputs = processor(images=[image.convert("RGB")], text=[text], return_tensors="pt").to(model.device)
+    inputs["pixel_values"] = inputs["pixel_values"].to(next(model.parameters()).dtype)
+    return dict(inputs)
+
+
+def eos_ids(model, tokenizer) -> set[int]:
+    """Every token that ends a reply (chat models often have more than the tokenizer's single eos)."""
+    eos = getattr(getattr(model, "generation_config", None), "eos_token_id", None)
+    eos = eos if isinstance(eos, (list, tuple)) else [eos]
+    return {int(e) for e in [*eos, tokenizer.eos_token_id] if e is not None}

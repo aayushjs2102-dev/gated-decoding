@@ -31,7 +31,8 @@ from gatedvcd.blank import BLANKS  # noqa: E402
 from gatedvcd.chair import Chair, chair_metrics, load_coco_ground_truth, load_synonyms, token_step_for_char  # noqa: E402
 from gatedvcd.combined import CombinedGate, MultiBranchHF, generate_combined  # noqa: E402
 from gatedvcd.rewrite import gate_detector, generate_rewrite, random_detector  # noqa: E402
-from gatedvcd.models import LLAVA_15_7B, llava_inputs, llava_two_branch, load_llava  # noqa: E402
+from gatedvcd.models import (LLAVA_15_7B, TwoBranchHF, eos_ids, is_llava, llava_inputs, llava_two_branch,  # noqa: E402
+                             load_llava, load_vlm, vlm_inputs)
 
 REWRITE_MODES = ("rewrite_basic", "rewrite_evidence", "rewrite_random", "rewrite_skip")
 PROMPT = "Please describe this image in detail."
@@ -51,6 +52,7 @@ def mention_records(chair, caption, gt, token_ids, steps, tokenizer):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default=LLAVA_15_7B)
+    ap.add_argument("--dtype", default="float16", choices=["float16", "bfloat16", "float32"])
     ap.add_argument("--coco-dir", required=True, help="folder with val2017/ and annotations/")
     ap.add_argument("--n", type=int, default=200)
     ap.add_argument("--first", type=int, default=None,
@@ -81,6 +83,12 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.match_fire_rate is not None and args.modes[0] != "greedy":
         ap.error("--match-fire-rate needs greedy as the first mode")
+
+    llava = is_llava(args.model)
+    if not llava:
+        allowed = {"greedy", "rewrite_basic", "rewrite_skip", "rewrite_random"}
+        if set(args.modes) - allowed or ("greedy" in args.modes and not args.no_log_evidence):
+            ap.error(f"{args.model} supports only {sorted(allowed)}, and greedy needs --no-log-evidence")
 
     os.makedirs(args.out, exist_ok=True)
     chair = Chair(load_synonyms(args.synonyms))
@@ -124,7 +132,7 @@ def main(argv=None):
         ids = ids[: args.first]
     print(f"{len(ids)} COCO val2017 images")
 
-    model, processor = load_llava(args.model)
+    model, processor = load_llava(args.model) if llava and args.dtype == "float16" else load_vlm(args.model, args.dtype)
     tau_ev, tau_ent = args.tau_evidence, args.tau_entropy
     summary = {"args": vars(args), "prompt": PROMPT, "modes": {}}
 
@@ -144,14 +152,20 @@ def main(argv=None):
                                         max_new_tokens=args.max_new_tokens)
             elif mode in REWRITE_MODES:
                 rgate = rewrite_gates[mode]
-                inputs_v = llava_inputs(model, processor, image, PROMPT)
+                inputs_v = (llava_inputs if llava else vlm_inputs)(model, processor, image, PROMPT)
                 blanks = [] if mode == "rewrite_random" else rgate.blanks
                 inputs_b = {b: llava_inputs(model, processor, image, PROMPT, b, args.seed, inputs_v) for b in blanks}
                 lm = MultiBranchHF(model, processor.tokenizer, inputs_v, inputs_b)
+                if not llava:
+                    lm.eos_token_ids = eos_ids(model, processor.tokenizer)
                 detect = (random_detector(random_rate, random.Random(f"{args.seed}-{imid}")) if mode == "rewrite_random"
                           else gate_detector(rgate))
                 res = generate_rewrite(lm, chair, detect, args.max_new_tokens, args.max_tries,
                                        give_up="skip" if mode == "rewrite_skip" else "keep")
+            elif not llava:
+                lm = TwoBranchHF(model, processor.tokenizer, vlm_inputs(model, processor, image, PROMPT), {},
+                                 eos_token_ids=eos_ids(model, processor.tokenizer))
+                res = generate(lm, cfg)
             else:
                 lm = llava_two_branch(model, processor, image, PROMPT, blank=args.blank, seed=args.seed)
                 res = generate(lm, cfg)

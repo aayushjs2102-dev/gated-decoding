@@ -40,6 +40,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("probe")
     ap.add_argument("--flag-rate", type=float, default=0.2, help="share of first mentions to flag on the probe")
+    ap.add_argument("--basic-only", action="store_true",
+                    help="fit only rewrite_basic.json; enough for a plain run's greedy.jsonl, which has no multi-blank evidence")
     ap.add_argument("--out-dir", default="gates")
     args = ap.parse_args()
     with open(args.probe) as f:
@@ -47,7 +49,7 @@ def main():
     mentions = [m for r in records for m in first_mentions(r)]
     y = np.array([m["hallucinated"] for m in mentions], dtype=float)
     os.makedirs(args.out_dir, exist_ok=True)
-    for name, blanks in (("rewrite_basic", []), ("rewrite_evidence", BLANKS)):
+    for name, blanks in (("rewrite_basic", []),) if args.basic_only else (("rewrite_basic", []), ("rewrite_evidence", BLANKS)):
         X = np.array([[m["entropy"], m["top1_prob"], math.log1p(m["step"])] + [m["evidence"][b] for b in blanks] for m in mentions])
         mu, sd, w, risk = fit(X, y)
         tau = float(np.quantile(risk, 1 - args.flag_rate))

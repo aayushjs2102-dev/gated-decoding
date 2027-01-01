@@ -29,6 +29,8 @@ from .chair import Chair, token_step_for_char
 from .combined import CombinedGate, step_features
 from .decoding import GenerationResult, StepLog
 
+SENTENCE_BREAK = re.compile(r"[.!?]\**\s+|\n+")   # also splits markdown headings and list items
+
 Detector = Callable[[dict], tuple[float, bool]]  # step features -> (risk, flagged)
 
 
@@ -129,7 +131,7 @@ def generate_rewrite(lm, chair: Chair, detect: Detector, max_new_tokens: int = 2
             tried.setdefault(pos, []).append((risk, ids[pos]))
             char = m.char
             if len(tried[pos]) >= max_tries:
-                sentence = max((e.end() for e in re.finditer(r"[.!?]\s+", texts[-1][: m.char])), default=0)
+                sentence = max((e.end() for e in SENTENCE_BREAK.finditer(texts[-1][: m.char])), default=0)
                 if give_up == "skip" and sentence > 0:
                     pos, char = token_step_for_char(texts, sentence), sentence
                     failed[pos] = failed.get(pos, 0) + 1
