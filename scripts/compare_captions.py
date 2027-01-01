@@ -6,7 +6,9 @@
 
 For each run it prints CHAIR, recall and length, the difference from plain decoding
 with image-level bootstrap 95% CIs, and a length control: the plain captions cut to
-at most the run's word count, image by image.
+at most the run's word count, image by image. It also reports the run's recall minus
+that of plain captions cut at whatever fixed length gives the same CHAIR score, which
+shows whether the method beats simply writing less.
 
 With --probe it also tests dropping flagged sentences instead of rewriting words.
 A logistic detector is fitted on the probe's object words, and its threshold is the
@@ -105,12 +107,29 @@ def main():
 
     base = score([plain[i]["caption"] for i in ids])
     show("plain", base)
+    lengths = range(20, 161)
+    cuts = [score([" ".join(plain[i]["caption"].split()[:n]) for i in ids]) for n in lengths] if args.runs else []
+    cut_all = [metrics(c) for c in cuts]
+    cut_boot = [metrics(c[draws]) for c in cuts]
+
+    def cut_recall(table, value, col):
+        """Recall of cut plain captions at a CHAIR value (monotone curve, linear interpolation)."""
+        return np.interp(value, np.maximum.accumulate(table[:, col]), np.maximum.accumulate(table[:, 2]))
+
     for spec in args.runs:
         name, path = spec.split("=", 1)
         run = load(path)
         if sorted(run) != ids:
             ap.error(f"{name} covers different images from the plain run")
         show(name, score([run[i]["caption"] for i in ids]), base)
+        c = score([run[i]["caption"] for i in ids])
+        m, boot = metrics(c), metrics(c[draws])
+        for col in (0, 1):
+            gain = m[2] - cut_recall(np.array(cut_all), m[col], col)
+            table = np.stack(cut_boot)
+            g = [boot[q, 2] - cut_recall(table[:, q], boot[q, col], col) for q in range(len(draws))]
+            lo, hi = np.percentile(g, [2.5, 97.5])
+            print(f"      recall vs plain cut to the same {NAMES[col]}: {gain:+.3f} [{lo:+.3f}, {hi:+.3f}]")
         show(f"  plain cut to {name}", score([" ".join(plain[i]["caption"].split()[:len(run[i]["caption"].split())]) for i in ids]))
 
     if args.probe:
