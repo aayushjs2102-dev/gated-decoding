@@ -155,11 +155,18 @@ def load_vlm(model_id: str, dtype: str = "float16", device_map="auto"):
     torch_dtype = getattr(torch, dtype)
     if is_llava(model_id):
         return load_llava(model_id, torch_dtype, device_map)
-    from transformers import AutoModelForImageTextToText, AutoProcessor
+    from transformers import AutoModelForImageTextToText
 
     model = AutoModelForImageTextToText.from_pretrained(model_id, dtype=torch_dtype, device_map=device_map)
     model.eval()
-    return model, AutoProcessor.from_pretrained(model_id)
+    return model, load_processor(model, model_id)
+
+
+def load_processor(model, model_id: str):
+    from transformers import AutoProcessor, InstructBlipProcessor
+
+    # InstructBLIP's repository names the video processor class by mistake, and AutoProcessor follows it.
+    return (InstructBlipProcessor if is_instructblip(model) else AutoProcessor).from_pretrained(model_id)
 
 
 def vlm_inputs(model, processor, image: Image.Image, question: str) -> dict:
