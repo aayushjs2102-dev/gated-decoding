@@ -74,8 +74,56 @@ class Mention:
     char: int       # character offset of the mention in the caption
 
 
+# Words that CHAIR's list maps to an object although captions often use them in another sense.
+_COLOURS = r"(?:red|blue|green|yellow|orange|white|black|brown|pink|purple|gr[ae]y|gold(?:en)?|silver|beige|teal)s?"
+_COLOUR_LIST = re.compile(rf"\b{_COLOURS}(?:,? (?:and|or|to)|,|/|-) *$", re.I)
+_FRUIT_AFTER = re.compile(r"[ -](?:fruits?|slices?|juice|wedges?|segments?|peels?|halves|half|rinds?|trees?)\b", re.I)
+_FRUIT_ALONE = re.compile(r"\b(?:an|the|one|single|whole|sliced|peeled|ripe|fresh) $", re.I)
+_NOUN_ENDS = re.compile(r"(?: (?:is|are|was|sits|rests|lies|on|in|with|next|beside|near|that|which)\b|[.;:)]|$)", re.I)
+_MOTOR = re.compile(r"\b(?:motorcycles?|motor ?bikes?|scooters?)\b", re.I)
+_ALWAYS_AMBIGUOUS = {"adult", "mother", "father", "female", "male", "seat", "calf", "foal", "bow", "container", "notebook", "pitcher"}
+
+
+def other_sense(word: str, text: str, start: int) -> bool:
+    """True when the caption uses `word` in a sense that is not (or not clearly) the COCO object.
+
+    Uses only the caption, never the image's labels, so it cannot favour correct mentions."""
+    raw = re.match(r"[A-Za-z]+", text[start:]).group()
+    before, after = text[max(0, start - 40):start], text[start + len(raw):start + len(raw) + 25]
+    if word in _ALWAYS_AMBIGUOUS:
+        return True
+    if word == "orange":
+        if _FRUIT_AFTER.match(after):
+            return False
+        if _COLOUR_LIST.search(before) or after.startswith("-"):
+            return True
+        return raw.lower() == "orange" and not (_FRUIT_ALONE.search(before) and _NOUN_ENDS.match(after))
+    if word == "bike":
+        return bool(_MOTOR.search(text))
+    if word == "fork":
+        return bool(_MOTOR.search(text) or re.search(r"\b(?:front|suspension|telescopic) $", before, re.I))
+    if word == "phone":
+        return bool(re.match(r" (?:numbers?|booths?|poles?|lines?)\b", after, re.I))
+    if word == "computer":
+        return bool(re.match(r" (?:monitors?|mouse|mice|keyboards?|desks?|screens?)\b", after, re.I))
+    if word == "bed":
+        return bool(re.search(r"\b(?:raised|flower|garden|truck|planting) $", before, re.I) or re.match(r" of\b", after, re.I))
+    if word == "bowl":
+        return bool(re.search(r"\btoilet(?:'s)? $", before, re.I) or re.search(r"\bskate", text, re.I))
+    if word == "truck":
+        return bool(re.search(r"\bskateboard", text, re.I) and raw.lower() == "trucks")
+    if word == "remote":
+        return bool(re.match(r"(?:-| (?:area|location|region|road|landscape|setting))", after, re.I))
+    if word == "man":
+        return after.startswith("-made")
+    if word == "car":
+        return before.endswith("-") and after.lower().startswith(" train")
+    return False
+
+
 class Chair:
-    def __init__(self, synonyms: list[list[str]]):
+    def __init__(self, synonyms: list[list[str]], word_sense: bool = False):
+        self.word_sense = word_sense  # skip mentions that use an object word in another sense
         self.inverse = {}
         for group in synonyms:
             for s in group:
@@ -102,7 +150,8 @@ class Chair:
         words = [w for w, _ in merged]
         if "toilet" in words and "seat" in words:
             merged = [(w, c) for w, c in merged if w != "seat"]
-        return [Mention(w, self.inverse[w], c) for w, c in merged if w in self.inverse]
+        return [Mention(w, self.inverse[w], c) for w, c in merged
+                if w in self.inverse and not (self.word_sense and other_sense(w, caption, c))]
 
     def objects(self, caption: str) -> set[str]:
         return {m.obj for m in self.mentions(caption)}

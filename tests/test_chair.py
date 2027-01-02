@@ -42,3 +42,18 @@ def test_auroc():
     assert auroc([1, 2], [3, 4]) == 0.0
     nan = float("nan")
     assert auroc([nan, nan], [nan, 1.0]) != auroc([nan, nan], [nan, 1.0])   # returns NaN instead of looping forever
+
+
+def test_word_sense_filter():
+    syn = [["orange"], ["person", "man", "adult"], ["bicycle", "bike"], ["motorcycle"], ["cell phone", "phone"], ["bowl"], ["toilet"]]
+    std, ws = Chair(syn), Chair(syn, word_sense=True)
+    kept = lambda c: [m.obj for m in ws.mentions(c)]
+    assert [m.obj for m in std.mentions("A man in an orange shirt.")] == ["person", "orange"]
+    assert kept("A man in an orange shirt.") == ["person"]
+    assert kept("Shirts in reds, blues, oranges, and whites.") == []
+    assert kept("There is an orange on the table, orange slices and two oranges.") == ["orange"] * 3
+    assert kept("A motorcycle; the bike is black.") == ["motorcycle"]
+    assert kept("A bike by a wall.") == ["bicycle"]
+    assert kept("A phone number.") == [] and kept("A phone.") == ["cell phone"]
+    assert kept("A man-made lake with two adults.") == []
+    assert kept("The toilet bowl is white.") == ["toilet"]

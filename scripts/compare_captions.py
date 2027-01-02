@@ -85,12 +85,17 @@ def main():
     ap.add_argument("--probe")
     ap.add_argument("--keep-recall", type=float, default=0.95)
     ap.add_argument("--synonyms")
+    ap.add_argument("--word-sense", action="store_true",
+                    help="skip caption words used in another sense, e.g. the colour orange (ground truth is unchanged)")
     ap.add_argument("--bootstrap", type=int, default=3000)
     args = ap.parse_args()
+    if args.probe and args.word_sense:
+        ap.error("--probe uses the mentions stored in the files, which follow standard CHAIR")
 
     chair = Chair(load_synonyms(args.synonyms))
     ann = os.path.join(args.coco_dir, "annotations")
     gt = load_coco_ground_truth(os.path.join(ann, "instances_val2017.json"), os.path.join(ann, "captions_val2017.json"), chair)
+    chair.word_sense = args.word_sense
     plain = load(args.plain)
     ids = sorted(plain)
     draws = np.random.default_rng(0).integers(0, len(ids), (args.bootstrap, len(ids)))
